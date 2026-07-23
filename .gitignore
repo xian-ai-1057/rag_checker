@@ -4,3 +4,9 @@ dist/
 .DS_Store
 coverage/
 design/preview-*.png.tmp
+
+# Python (uvicorn deploy)
+__pycache__/
+*.pyc
+.venv/
+venv/

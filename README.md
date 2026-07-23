@@ -28,6 +28,22 @@ npm test          # run the unit tests (Vitest)
 host anywhere — preserving the original "just open it" ergonomics. The only
 external dependencies at runtime are Google Fonts; `xlsx` is bundled in.
 
+## Deploy with uvicorn
+
+The app is fully static, so deployment is just "build, then serve `dist/`". A
+tiny [Starlette](https://www.starlette.io/) app (`server.py`) does the serving
+so it runs under uvicorn:
+
+```bash
+pip install -r requirements.txt   # starlette + uvicorn
+npm run build                     # produces dist/index.html
+uvicorn server:app --host 0.0.0.0 --port 8000
+```
+
+Then open <http://localhost:8000/>. `python server.py` also works and honours
+the `HOST` / `PORT` environment variables. Rebuild with `npm run build`
+whenever the app changes — the server always serves the latest `dist/`.
+
 ## What it does
 
 - **Batch overview** — reviewed/total progress ring and a live count per label.
