@@ -1,0 +1,136 @@
+<div id="detail">
+{% if has_selection %}
+{% set r = sel %}
+{% set L = LABEL_MAP[r.bu_label] %}
+{% set RL = LABEL_MAP[r.review_label] if r.review_label else None %}
+{% set EFF = LABEL_MAP[eff_label(r)] %}
+{% set editing = (s.editing_id == r.id) %}
+{% set diags = diagnose(r) %}
+{% set wrap = diag_wrap_colors(diags) %}
+{% set empty_n = some_ref_empty(r) %}
+<div class="detail-inner">
+
+  <div class="detail-head">
+    <div class="detail-head-info">
+      <div class="id-row">
+        <span class="id-chip">{{ r.id }}</span>
+        <span class="muted">回應耗時 <b class="mono">{{ r.re_time }}</b></span>
+        <span class="muted">· 第 {{ position }} 筆</span>
+      </div>
+      <div class="eval-row">
+        <span class="muted-sm">BU 自評</span>
+        <span class="eval-chip" style="color: {{ L.color }}; background: {{ L.bg }};">
+          <span class="dot" style="background: {{ L.color }};"></span>{{ L.name }}
+        </span>
+        {% if RL %}
+        <span class="arrow">→</span>
+        <span class="muted-sm">審核判定</span>
+        <span class="eval-chip strong" style="color: {{ RL.color }}; background: {{ RL.bg }};">
+          <span class="dot" style="background: {{ RL.color }};"></span>{{ RL.name }}
+        </span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="detail-head-actions">
+      <button class="btn flag-btn{% if r.flagged %} on{% endif %}" data-action="post /flag" data-act="flag">🚩 {{ '取消追蹤' if r.flagged else '標記追蹤' }}</button>
+      <button class="btn done-btn{% if r.done %} on{% endif %}" data-action="post /done" data-act="done">{{ '✓ 已完成審核' if r.done else '標記為已處理' }}</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-badge b-q">問</span>
+      <span class="card-title">使用者問題 · Question</span>
+    </div>
+    <div class="q-text">{{ r.question }}</div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-badge b-a">AI</span>
+      <span class="card-title">AI 回答 · Agent Answer</span>
+      {% if r.edited_answer is not none %}<span class="edited-badge">已修正</span>{% endif %}
+      <span class="card-head-right">
+        {% if not editing %}<button class="btn edit-btn" data-action="post /edit" data-act="edit">✎ 編輯修正</button>{% endif %}
+      </span>
+    </div>
+    {% if editing %}
+    <textarea id="answer-draft" class="answer-ta" autofocus>{{ answer_display(r) }}</textarea>
+    <div class="edit-actions">
+      <button class="btn subtle-btn" data-action="post /cancel-edit">取消</button>
+      <button class="btn primary-btn" data-action="post /save-answer" data-value-from="#answer-draft">儲存修正</button>
+    </div>
+    {% else %}
+    <div class="a-text">{{ answer_display(r) }}</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-badge b-s">源</span>
+      <span class="card-title">參考資料來源 · References</span>
+      <span class="ref-summary">{% if r.refs|length == 0 %}無來源{% elif empty_n %}{{ r.refs|length }} 筆，{{ empty_n }} 筆空白{% else %}{{ r.refs|length }} 筆來源{% endif %}</span>
+    </div>
+    <div class="refs">
+      {% for x in r.refs %}
+      {% set empty = is_empty(x.content) %}
+      <details class="ref{% if empty %} ref-empty{% endif %}" open>
+        <summary class="ref-head">
+          <span class="ref-caret">▶</span>
+          <span class="ref-title">{{ x.title }}</span>
+          {% if empty %}<span class="ref-empty-tag">空白</span>{% endif %}
+          <span class="ref-meta mono">#{{ loop.index }}</span>
+        </summary>
+        <div class="ref-body">
+          {% if empty %}
+          <div class="ref-warn">⚠ 此來源欄位為空 — 檢索端未回傳內容</div>
+          {% else %}
+          <div class="ref-content">{{ x.content }}</div>
+          {% endif %}
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="diag-card" style="background: {{ wrap.bg }}; border-color: {{ wrap.border }};">
+    <div class="diag-title">🩺 快速診斷</div>
+    <div class="diag-rows">
+      {% for d in diags %}
+      <div class="diag-row" style="color: {{ d.color }};">
+        <span class="diag-dot" style="background: {{ d.color }};"></span>
+        <span>{{ d.text }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="card verdict-card">
+    <div class="verdict-title">審核判定與備註</div>
+    <div class="verdict-sub">一鍵設定標記</div>
+    <div class="verdict-options">
+      {% for l in LABELS %}
+      {% set on = (r.review_label == l.key) %}
+      <button class="verdict-opt{% if on %} on{% endif %}" data-action="post /verdict/{{ l.key }}" data-verdict="{{ l.key }}"
+              style="{% if on %}border-color: {{ l.color }}; background: {{ l.bg }}; color: {{ l.color }};{% endif %}">
+        <span class="dot" style="background: {{ l.color }};"></span>{{ l.name }}
+      </button>
+      {% endfor %}
+    </div>
+    <div class="verdict-summary">
+      <span class="verdict-bar" style="background: {{ EFF.color }};"></span>
+      <div>
+        <div class="verdict-line"><b style="color: {{ EFF.color }};">{{ EFF.full }}</b> → 系統診斷：{{ EFF.diag }}</div>
+        <div class="verdict-line muted-sm">建議優化：{{ EFF.action }}</div>
+      </div>
+    </div>
+    <div class="verdict-sub">資料修正說明 / 審核備註</div>
+    <textarea class="note-ta" placeholder="紀錄問題原因、修正方式或後續追蹤事項…"
+              data-action="post /note" data-trigger="input" data-debounce="400">{{ r.note }}</textarea>
+  </div>
+
+</div>
+{% else %}
+<div class="detail-empty">沒有符合條件的紀錄</div>
+{% endif %}
+</div>

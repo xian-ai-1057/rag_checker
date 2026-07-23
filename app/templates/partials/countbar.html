@@ -1,0 +1,7 @@
+<div class="countbar" id="countbar">
+  <span class="count-total">共 <b>{{ filtered|length }}</b> 筆</span>
+  <span class="count-meta">
+    <span title="已標記追蹤">🚩 <b class="c-flag">{{ stats.flagged }}</b></span>
+    <span title="reference 全空（檢索失敗）"><span class="c-empty">●</span> <b>{{ stats.empty_ref }}</b></span>
+  </span>
+</div>

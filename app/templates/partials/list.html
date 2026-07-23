@@ -1,0 +1,7 @@
+<div class="list" id="list">
+  {% if filtered %}
+    {% for r in filtered %}{% include "partials/row.html" %}{% endfor %}
+  {% else %}
+    <div class="list-empty">沒有符合條件的紀錄</div>
+  {% endif %}
+</div>

@@ -6,14 +6,28 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Byte-compile
+        run: python -m compileall app
+      - name: Smoke test (import + Excel round-trip)
+        run: |
+          python - <<'PY'
+          import app.main  # imports the whole app graph
+          from app.importer import parse_bytes
+          from app.exporter import build_xlsx
+          from app.sample_data import make_sample_records
+
+          records = make_sample_records()
+          data = build_xlsx(records)
+          again = parse_bytes("roundtrip.xlsx", data)
+          assert len(again) == len(records), (len(again), len(records))
+          assert again[0].id == records[0].id
+          print("smoke OK:", len(again), "records round-tripped")
+          PY

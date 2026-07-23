@@ -1,0 +1,19 @@
+{% set L = LABEL_MAP[eff_label(r)] %}
+<div class="qa-row{% if r.id == s.selected_id %} is-selected{% endif %}" id="row-{{ r.id }}"
+     data-id="{{ r.id }}" data-action="post /select/{{ r.id | urlencode }}">
+  <div class="row-bar" style="background: {{ L.color }};"></div>
+  <div class="row-body">
+    <div class="row-top">
+      <span class="row-id">{{ r.id }}</span>
+      <span class="row-badges">
+        {% if r.flagged %}<span class="badge badge-flag">追蹤</span>{% endif %}
+        {% if r.done %}<span class="badge badge-done">✓ 已處理</span>{% endif %}
+      </span>
+    </div>
+    <div class="row-q">{{ r.question }}</div>
+    <div class="row-foot">
+      <span class="row-chip" style="color: {{ L.color }}; background: {{ L.bg }};">{{ L.name }}{% if r.review_label %}（審核）{% endif %}</span>
+      {% if all_refs_empty(r) %}<span class="row-empty">● 空 reference</span>{% endif %}
+    </div>
+  </div>
+</div>
