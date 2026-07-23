@@ -1,47 +1,52 @@
 # RAG QA 品質審核台 · RAG QA Review Console
 
-A single-page tool for reviewing the quality of a RAG (Retrieval-Augmented
+A browser tool for reviewing the quality of a RAG (Retrieval-Augmented
 Generation) agent's answers. Reviewers load a batch of question / answer /
 reference records, triage each one against a fixed label taxonomy, edit the
-answer, flag items for follow-up, and record correction notes — all in the
-browser, with no backend.
+answer, flag items for follow-up, and record correction notes. Review progress
+is saved locally and the results export back to Excel. Pure front-end — no
+backend.
 
-This is the implementation of the Claude Design source
-[`QA Review.dc.html`](design/QA%20Review.dc.html).
+Originally implemented from the Claude Design source
+[`QA Review.dc.html`](design/QA%20Review.dc.html), now refactored into a
+modular Vite project with tests and CI.
 
 ![Default view](design/preview-default.png)
 
-## Run it
-
-`index.html` is fully self-contained — open it directly:
+## Quick start
 
 ```bash
-# just open the file
-xdg-open index.html          # Linux
-open index.html              # macOS
-
-# …or serve it (recommended, so the browser will read local Excel files)
-python3 -m http.server 8000  # then visit http://localhost:8000/
+npm install
+npm run dev       # dev server at http://localhost:5173
+npm run build     # → dist/index.html, one self-contained file
+npm run preview   # serve the production build
+npm test          # run the unit tests (Vitest)
 ```
 
-No build step and no install. The only network dependencies are Google Fonts
-(Noto Sans TC / IBM Plex Mono) and [SheetJS](https://sheetjs.com/) for
-`.xlsx` parsing, both loaded from a CDN. Everything else runs offline; the app
-boots with a built-in sample dataset so it is usable even without a file.
+`npm run build` inlines all JS/CSS into a single `dist/index.html` (via
+`vite-plugin-singlefile`), so the production output is one file you can open or
+host anywhere — preserving the original "just open it" ergonomics. The only
+external dependencies at runtime are Google Fonts; `xlsx` is bundled in.
 
 ## What it does
 
-- **Batch overview** — progress ring (reviewed / total) and a live count per
-  label across the whole batch.
-- **Record list** with full-text search (question / answer / reference / id),
-  a reviewed-status segmented control (全部 / 待處理 / 已處理), a label filter,
-  sort by pending-first or severity, and a "reference completely empty"
-  (retrieval-failure) quick filter.
-- **Detail panel** — question, the agent answer (inline editable, marked
-  `已修正` once changed), collapsible reference sources with an explicit
-  empty-source warning, and a quick-diagnosis box.
+- **Batch overview** — reviewed/total progress ring and a live count per label.
+- **Record list** with full-text search (question / answer / reference / id), a
+  reviewed-status segmented control (全部 / 待處理 / 已處理), a label filter,
+  sort by pending-first or severity, a "reference completely empty"
+  (retrieval-failure) quick filter, and 🚩 flagged / ● retrieval-failure counts.
+- **Detail panel** — question, inline-editable agent answer (marked `已修正`
+  once changed), collapsible reference sources with explicit empty-source
+  warnings, and a colour-coded quick-diagnosis box.
 - **Review actions** — one-click label override, flag for follow-up, mark as
   processed, and a free-text correction / audit note.
+- **Persistence** — every annotation (verdict, flag, done, note, edited answer)
+  is auto-saved to `localStorage`, keyed by a signature of the batch, so it
+  survives reloads and re-uploads. "重設本批次" clears a batch's saved state.
+- **Export** — 匯出結果 downloads an `.xlsx` of the batch with every original
+  column plus the review outcome (BU label, verdict, final label, flag, done,
+  note, corrected answer).
+- **Keyboard shortcuts** for fast reviewing (press `?` for the list).
 
 ### Label taxonomy
 
@@ -55,7 +60,19 @@ boots with a built-in sample dataset so it is usable even without a file.
 
 Each record carries a **BU self-assessment** (`buLabel`); the reviewer's
 override (`reviewLabel`) takes precedence when set. The effective label drives
-the batch statistics, filters, and the severity sort.
+the statistics, filters, and severity sort.
+
+### Keyboard shortcuts
+
+| Key | Action | Key | Action |
+|-----|--------|-----|--------|
+| `J` / `↓` | next record | `F` | toggle flag |
+| `K` / `↑` | previous record | `D` | toggle done |
+| `1`–`5` | set / clear verdict | `E` | edit answer |
+| `/` | focus search | `?` | shortcut help |
+| `Esc` | cancel edit / close help | | |
+
+Shortcuts are suppressed while typing in an input/textarea (`Esc` still works).
 
 ![Detail with empty-reference warning](design/preview-detail.png)
 
@@ -77,34 +94,52 @@ columns:
 | references | `reference 0` … `reference 3` (also `ref 0` …) |
 
 Unmatched rows still load — missing ids become `ROW-n`, and an unrecognised
-self-assessment falls back to `其他`. A reference cell left blank is surfaced
-as an empty / retrieval-failure source.
-
-> Review state (labels, flags, edits, notes) lives in memory only — it is not
-> persisted or exported yet. Reloading or re-uploading resets it.
+self-assessment falls back to `其他`. A blank reference cell is surfaced as an
+empty / retrieval-failure source.
 
 ## Project layout
 
 ```
-index.html               ← the app (standalone, vanilla JS)
-design/
-  QA Review.dc.html       ← original Claude Design source (dc-runtime component)
-  support.js              ← the dc-runtime that renders the .dc.html
-  preview-default.png     ← rendered screenshots
-  preview-detail.png
+index.html               ← Vite entry (loads src/main.js)
+vite.config.js            ← build + Vitest config (single-file output)
+src/
+  main.js                 ← wires store, actions, renderer, keyboard
+  taxonomy.js             ← label taxonomy + severity
+  sampleData.js           ← built-in sample batch
+  store.js                ← state store + persistence integration
+  actions.js              ← user actions bound to the store
+  persistence.js          ← localStorage annotation save/load
+  importer.js             ← Excel/CSV → records
+  exporter.js             ← records → Excel download
+  selectors.js            ← filters, effective label, batch stats
+  diagnostics.js          ← quick-diagnosis heuristics
+  viewModel.js            ← state → view model (ports the design's renderVals)
+  render.js               ← full-rebuild renderer with focus preservation
+  keyboard.js             ← global keyboard shortcuts
+  dom.js                  ← tiny DOM builder
+  styles.css              ← styles + interaction states
+  components/             ← header / sidebar / detail / help builders
+test/                     ← Vitest unit tests
+design/                   ← original Claude Design source + screenshots
+.github/workflows/ci.yml  ← CI: install, build, test
 ```
 
-## Implementation notes
+## Architecture notes
 
 The design source under `design/` is authored for Claude's `dc-runtime`
-(`DCLogic` + `sc-if` / `sc-for` / `{{ }}` bindings, compiled to React by
-`support.js`). `index.html` reproduces the same UI and behaviour in
-dependency-free vanilla JS so it runs anywhere without the proprietary runtime:
+(`DCLogic` + `sc-if` / `sc-for` / `{{ }}` bindings, compiled to React). The app
+reproduces the same behaviour in dependency-free vanilla JS, structured as pure,
+unit-testable modules:
 
-- The `renderVals()` view model is ported one-to-one into `computeView()`, and
-  every handler, filter, and diagnostic mirrors the original logic.
-- Rendering is a full rebuild on each state change (matching the design's
-  React data-flow); focus and caret position are preserved across rebuilds for
-  the search box and the editable text areas.
-- Component props (`accentColor`, `showDiagnostics`, `listDensity`) are applied
-  at their design defaults.
+- **Unidirectional data flow.** `store` holds state; `actions` mutate it;
+  `viewModel.computeView` maps state → a flat view object; `render` rebuilds the
+  DOM. This mirrors the design's React data-flow.
+- **Focus preservation.** The renderer captures the focused field and caret
+  before each rebuild and restores them after, so typing in the search box or
+  text areas is never interrupted.
+- **Pure logic is tested.** `importer`, `selectors`, `diagnostics`, `exporter`,
+  and `persistence` have Vitest coverage (32 tests); CI runs build + tests on
+  every push and PR.
+
+Review state is local to the browser (`localStorage`); there is no server or
+multi-user sync.
