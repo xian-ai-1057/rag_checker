@@ -1,0 +1,24 @@
+<dialog id="help" class="help">
+  <div class="help-head">
+    <span class="help-title">⌨ 鍵盤快捷鍵</span>
+    <button class="help-close" title="關閉" onclick="document.getElementById('help').close()">✕</button>
+  </div>
+  <div class="help-rows">
+    {% set shortcuts = [
+      (['J','↓'], '選取下一筆'), (['K','↑'], '選取上一筆'),
+      (['1','–','5'], '設定 / 取消審核標記'), (['F'], '切換「追蹤」'),
+      (['D'], '切換「已處理」'), (['E'], '編輯 AI 回答'),
+      (['/'], '聚焦搜尋框'), (['?'], '開啟 / 關閉本說明'),
+      (['Esc'], '取消編輯 / 關閉說明'),
+    ] %}
+    {% for keys, desc in shortcuts %}
+    <div class="help-row">
+      <div class="help-keys">
+        {% for k in keys %}{% if k == '–' %}<span class="help-dash">–</span>{% else %}<span class="kbd">{{ k }}</span>{% endif %}{% endfor %}
+      </div>
+      <span class="help-desc">{{ desc }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="help-foot">在搜尋框或文字編輯區輸入時，快捷鍵不會觸發（Esc 除外）。</div>
+</dialog>

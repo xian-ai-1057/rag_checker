@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG QA 品質審核台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%232f6feb'/%3E%3Ctext x='50' y='50' dy='.35em' text-anchor='middle' font-family='system-ui,sans-serif' font-size='46' font-weight='900' fill='white'%3EQA%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">QA</div>
+      <div class="brand-text">
+        <div class="brand-title">RAG QA 品質審核台</div>
+        <div class="brand-file" title="{{ s.file_name }}">{{ s.file_name }}</div>
+      </div>
+      <form class="upload-form" action="/upload" method="post" enctype="multipart/form-data">
+        <label class="btn up-btn">
+          <span class="btn-ico">⤒</span>{{ upload_label }}
+          <input type="file" name="file" accept=".xlsx,.csv" hidden onchange="this.form.submit()">
+        </label>
+      </form>
+      <a class="btn ghost-btn" href="/export" title="匯出審核結果為 Excel"><span class="btn-ico">⤓</span>匯出結果</a>
+      <button class="btn icon-btn ghost-btn" title="鍵盤快捷鍵 (?)" onclick="document.getElementById('help').showModal()">⌨</button>
+      {% if s.is_sample %}<span class="sample-badge">範例資料</span>{% endif %}
+    </div>
+    {% include "partials/overview.html" %}
+  </header>
+
+  {% if s.upload_error %}<div class="upload-error">{{ s.upload_error }}</div>{% endif %}
+
+  <div class="body">
+    <aside class="sidebar">
+      <div class="controls">
+        <div class="search-wrap">
+          <span class="search-ico">⌕</span>
+          <input class="search-input" type="text" value="{{ s.search }}" placeholder="搜尋 question / answer / reference"
+                 data-action="post /filter/search" data-trigger="input" data-debounce="250">
+        </div>
+        <div class="tabs">
+          {% for t in [("all","全部"),("pending","待處理"),("done","已處理")] %}
+          <button class="tab {% if s.reviewed_filter == t[0] %}is-on{% endif %}"
+                  data-action="post /filter/reviewed/{{ t[0] }}">{{ t[1] }}</button>
+          {% endfor %}
+        </div>
+        <div class="selects">
+          <select class="select" data-action="post /filter/status/$value" data-trigger="change">
+            <option value="all" {% if s.status_filter=='all' %}selected{% endif %}>所有標記</option>
+            {% for l in LABELS %}<option value="{{ l.key }}" {% if s.status_filter==l.key %}selected{% endif %}>{{ l.name }}</option>{% endfor %}
+            <option value="flagged" {% if s.status_filter=='flagged' %}selected{% endif %}>🚩 已標記追蹤</option>
+          </select>
+          <select class="select" data-action="post /filter/sort/$value" data-trigger="change">
+            <option value="default" {% if s.sort=='default' %}selected{% endif %}>預設順序</option>
+            <option value="pending" {% if s.sort=='pending' %}selected{% endif %}>未審核優先</option>
+            <option value="severity" {% if s.sort=='severity' %}selected{% endif %}>依嚴重度</option>
+          </select>
+        </div>
+        <label class="empty-ref">
+          <input type="checkbox" {% if s.empty_ref_only %}checked{% endif %}
+                 data-action="post /filter/empty_ref" data-trigger="change">
+          僅顯示 reference 全空（檢索失敗）
+        </label>
+        <div class="saved-hint">
+          <span>🖫 審核紀錄已自動儲存於伺服器</span>
+          <button class="link-btn" title="清除此批次儲存的審核紀錄"
+                  data-action="post /reset" data-confirm="清除此批次儲存的審核紀錄，並還原為原始狀態？">重設本批次</button>
+        </div>
+      </div>
+      {% include "partials/countbar.html" %}
+      {% include "partials/list.html" %}
+    </aside>
+
+    <main class="detail-scroll">
+      {% include "partials/detail.html" %}
+    </main>
+  </div>
+</div>
+
+{% include "partials/help.html" %}
+<script src="/static/app.js"></script>
+</body>
+</html>

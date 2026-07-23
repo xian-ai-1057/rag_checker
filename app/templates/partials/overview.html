@@ -1,0 +1,21 @@
+<div class="overview" id="overview">
+  <div class="progress">
+    <div class="ring" style="background: conic-gradient({{ ACCENT }} {{ stats.pct }}%, #e6eaef {{ stats.pct }}%);">
+      <div class="ring-hole">{{ stats.pct }}%</div>
+    </div>
+    <div class="progress-text">
+      <div class="progress-label">審核進度</div>
+      <div class="progress-count">{{ stats.done }} / {{ stats.total }} 筆</div>
+    </div>
+  </div>
+  <div class="divider"></div>
+  <div class="label-stats">
+    {% for l in stats.by_label %}
+    <div class="stat-chip">
+      <span class="stat-dot" style="background: {{ l.color }};"></span>
+      <span class="stat-name">{{ l.name }}</span>
+      <span class="stat-count">{{ l.count }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</div>

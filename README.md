@@ -1,48 +1,26 @@
 # RAG QA 品質審核台 · RAG QA Review Console
 
-A browser tool for reviewing the quality of a RAG (Retrieval-Augmented
+A Python web app for reviewing the quality of a RAG (Retrieval-Augmented
 Generation) agent's answers. Reviewers load a batch of question / answer /
 reference records, triage each one against a fixed label taxonomy, edit the
 answer, flag items for follow-up, and record correction notes. Review progress
-is saved locally and the results export back to Excel. Pure front-end — no
-backend.
+is saved on the server and the results export back to Excel.
 
-Originally implemented from the Claude Design source
-[`QA Review.dc.html`](design/QA%20Review.dc.html), now refactored into a
-modular Vite project with tests and CI.
-
-![Default view](design/preview-default.png)
+Built with **FastAPI + Jinja2**, served by **uvicorn**. The browser only swaps
+in server-rendered HTML fragments via a tiny (~120-line) self-contained script —
+no npm, no build step, no third-party front-end runtime.
 
 ## Quick start
 
 ```bash
-npm install
-npm run dev       # dev server at http://localhost:5173
-npm run build     # → dist/index.html, one self-contained file
-npm run preview   # serve the production build
-npm test          # run the unit tests (Vitest)
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-`npm run build` inlines all JS/CSS into a single `dist/index.html` (via
-`vite-plugin-singlefile`), so the production output is one file you can open or
-host anywhere — preserving the original "just open it" ergonomics. The only
-external dependencies at runtime are Google Fonts; `xlsx` is bundled in.
+Then open <http://localhost:8000/>. `python -m app` also works and honours the
+`HOST` / `PORT` environment variables. Add `--reload` during development.
 
-## Deploy with uvicorn
-
-The app is fully static, so deployment is just "build, then serve `dist/`". A
-tiny [Starlette](https://www.starlette.io/) app (`server.py`) does the serving
-so it runs under uvicorn:
-
-```bash
-pip install -r requirements.txt   # starlette + uvicorn
-npm run build                     # produces dist/index.html
-uvicorn server:app --host 0.0.0.0 --port 8000
-```
-
-Then open <http://localhost:8000/>. `python server.py` also works and honours
-the `HOST` / `PORT` environment variables. Rebuild with `npm run build`
-whenever the app changes — the server always serves the latest `dist/`.
+The app opens with a built-in sample batch, so it's usable immediately.
 
 ## What it does
 
@@ -57,8 +35,9 @@ whenever the app changes — the server always serves the latest `dist/`.
 - **Review actions** — one-click label override, flag for follow-up, mark as
   processed, and a free-text correction / audit note.
 - **Persistence** — every annotation (verdict, flag, done, note, edited answer)
-  is auto-saved to `localStorage`, keyed by a signature of the batch, so it
-  survives reloads and re-uploads. "重設本批次" clears a batch's saved state.
+  is auto-saved to a local SQLite file (`data.db`), keyed by a signature of the
+  batch, so it survives restarts and re-uploads. "重設本批次" clears a batch's
+  saved state.
 - **Export** — 匯出結果 downloads an `.xlsx` of the batch with every original
   column plus the review outcome (BU label, verdict, final label, flag, done,
   note, corrected answer).
@@ -74,8 +53,8 @@ whenever the app changes — the server always serves the latest `dist/`.
 | 4 | AI胡言亂語 | Hallucination / format collapse | check temperature, system prompt, model stability |
 | 5 | 其他 | Unclassifiable | describe in the note for engineering to triage |
 
-Each record carries a **BU self-assessment** (`buLabel`); the reviewer's
-override (`reviewLabel`) takes precedence when set. The effective label drives
+Each record carries a **BU self-assessment** (`bu_label`); the reviewer's
+override (`review_label`) takes precedence when set. The effective label drives
 the statistics, filters, and severity sort.
 
 ### Keyboard shortcuts
@@ -90,14 +69,11 @@ the statistics, filters, and severity sort.
 
 Shortcuts are suppressed while typing in an input/textarea (`Esc` still works).
 
-![Detail with empty-reference warning](design/preview-detail.png)
-
 ## Loading your own data
 
-Click **上傳 Excel** and pick an `.xlsx`, `.xls`, or `.csv` file. The first
-sheet is parsed and column headers are matched loosely (case-insensitive,
-whitespace / underscore / parentheses ignored, prefix match). Recognised
-columns:
+Click **上傳 Excel** and pick an `.xlsx` or `.csv` file. The first sheet is
+parsed and column headers are matched loosely (case-insensitive, whitespace /
+underscore / parentheses ignored, prefix match). Recognised columns:
 
 | Field | Accepted header aliases |
 |-------|-------------------------|
@@ -116,46 +92,30 @@ empty / retrieval-failure source.
 ## Project layout
 
 ```
-index.html               ← Vite entry (loads src/main.js)
-vite.config.js            ← build + Vitest config (single-file output)
-src/
-  main.js                 ← wires store, actions, renderer, keyboard
-  taxonomy.js             ← label taxonomy + severity
-  sampleData.js           ← built-in sample batch
-  store.js                ← state store + persistence integration
-  actions.js              ← user actions bound to the store
-  persistence.js          ← localStorage annotation save/load
-  importer.js             ← Excel/CSV → records
-  exporter.js             ← records → Excel download
-  selectors.js            ← filters, effective label, batch stats
-  diagnostics.js          ← quick-diagnosis heuristics
-  viewModel.js            ← state → view model (ports the design's renderVals)
-  render.js               ← full-rebuild renderer with focus preservation
-  keyboard.js             ← global keyboard shortcuts
-  dom.js                  ← tiny DOM builder
-  styles.css              ← styles + interaction states
-  components/             ← header / sidebar / detail / help builders
-test/                     ← Vitest unit tests
-design/                   ← original Claude Design source + screenshots
-.github/workflows/ci.yml  ← CI: install, build, test
+app/
+  main.py           ← FastAPI app: routes + HTML-fragment rendering
+  __main__.py       ← `python -m app` entry point
+  taxonomy.py       ← label taxonomy + severity
+  models.py         ← Record / Ref + pure record derivations
+  sample_data.py    ← built-in sample batch
+  selectors.py      ← filters, sort, batch stats
+  diagnostics.py    ← quick-diagnosis heuristics
+  importer.py       ← Excel / CSV → records (openpyxl + csv)
+  exporter.py       ← records → Excel bytes (openpyxl)
+  persistence.py    ← SQLite annotation save/load
+  state.py          ← in-memory app state + persistence wiring
+  templates/        ← Jinja2 page + fragment templates
+  static/           ← styles.css + app.js (the fragment-swap transport)
+requirements.txt    ← fastapi, uvicorn, jinja2, openpyxl, python-multipart
 ```
 
 ## Architecture notes
 
-The design source under `design/` is authored for Claude's `dc-runtime`
-(`DCLogic` + `sc-if` / `sc-for` / `{{ }}` bindings, compiled to React). The app
-reproduces the same behaviour in dependency-free vanilla JS, structured as pure,
-unit-testable modules:
-
-- **Unidirectional data flow.** `store` holds state; `actions` mutate it;
-  `viewModel.computeView` maps state → a flat view object; `render` rebuilds the
-  DOM. This mirrors the design's React data-flow.
-- **Focus preservation.** The renderer captures the focused field and caret
-  before each rebuild and restores them after, so typing in the search box or
-  text areas is never interrupted.
-- **Pure logic is tested.** `importer`, `selectors`, `diagnostics`, `exporter`,
-  and `persistence` have Vitest coverage (32 tests); CI runs build + tests on
-  every push and PR.
-
-Review state is local to the browser (`localStorage`); there is no server or
-multi-user sync.
+- **Server renders everything.** All business logic — importing, filtering,
+  stats, diagnostics, export, persistence — lives in Python. The browser sends
+  small POSTs and swaps the returned HTML fragments in by element id; there is
+  no client-side view logic beyond that transport and the keyboard shortcuts.
+- **State.** This is a single-user, single-active-batch local tool. The current
+  batch and ephemeral UI state (search, filters, selection) live in memory;
+  only annotations are persisted, to `data.db` (override the path with the
+  `RAG_DB` environment variable). There is no server-side multi-user sync.
