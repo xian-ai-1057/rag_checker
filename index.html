@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG QA 品質審核台</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: 'Noto Sans TC', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: #2f6feb; text-decoration: none; }
+  a:hover { color: #1d54c4; text-decoration: underline; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #cbd3de; border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: #aab4c2; background-clip: content-box; }
+  textarea { font-family: inherit; }
+  button { font-family: inherit; }
+
+  /* interaction states ported from the design's style-hover / style-focus */
+  .up-btn:hover      { border-color: #2f6feb !important; color: #2f6feb !important; }
+  .search-input:focus{ border-color: #2f6feb !important; box-shadow: 0 0 0 3px rgba(47,111,235,0.12); }
+  .qa-row:hover      { border-color: #c3ccd8 !important; }
+  .edit-btn:hover    { border-color: #2f6feb !important; color: #2f6feb !important; }
+  .note-ta:focus     { border-color: #2f6feb !important; box-shadow: 0 0 0 3px rgba(47,111,235,0.12); }
+  .answer-ta:focus   { outline: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+"use strict";
+
+/* =========================================================================
+ * RAG QA 品質審核台 — standalone implementation
+ *
+ * Faithful re-implementation of the Claude Design source "QA Review.dc.html".
+ * The design was authored with the dc-runtime (DCLogic + sc-if/sc-for/{{}}),
+ * which compiles to React. This file reproduces the exact UI and behaviour in
+ * dependency-free vanilla JS (only Google Fonts + SheetJS/xlsx via CDN, same
+ * as the original). Open it directly in a browser — no build step.
+ * ========================================================================= */
+
+/* ---- label taxonomy (verbatim from the design) ---- */
+const LABELS = [
+  { key: 'correct',  name: '完全正確',   full: '1. 完全正確',            color: '#16a34a', bg: '#e7f6ec', diag: '檢索與生成均正常', action: '留存為優質對話語料' },
+  { key: 'source',   name: '資料源錯誤', full: '2. 搜尋資料源錯誤',      color: '#ea7317', bg: '#fdeede', diag: '檢索端失敗（Retriever Error）', action: '人工補齊/修正知識庫來源' },
+  { key: 'summary',  name: '摘要有誤',   full: '3. 產出摘要有誤（資料源正確）', color: '#caa10a', bg: '#fbf3d9', diag: '生成端失敗（Generator Error）', action: '於修正說明填寫正確摘要，供 Fine-tuning' },
+  { key: 'nonsense', name: 'AI胡言亂語', full: '4. AI胡言亂語（完全不相關）', color: '#dc2626', bg: '#fbe6e6', diag: '嚴重幻覺 / 格式崩潰（Hallucination）', action: '檢查 Temperature、系統 Prompt 與模型穩定度' },
+  { key: 'other',    name: '其他',       full: '5. 其他（無法歸類）',      color: '#64748b', bg: '#eef1f5', diag: '特殊案例', action: '於「資料修正說明」詳述狀況供工程研判' },
+];
+const LABEL_MAP = Object.fromEntries(LABELS.map(l => [l.key, l]));
+const SEVERITY = { nonsense: 0, source: 1, summary: 2, other: 3, correct: 4 };
+
+function ref(title, content) { return { title, content: content || '' }; }
+
+/* ---- sample data (verbatim from the design) ---- */
+const SEED = [
+  { id: 'LP-0610-001', reTime: '2.31s', buLabel: 'correct', done: true, reviewLabel: 'correct',
+    question: '定期定額投資基金的最低申購金額是多少？可以隨時停扣嗎？',
+    answer: '定期定額投資基金最低申購金額為新台幣 3,000 元，並以 1,000 元為級距增加。投資人可隨時透過網路銀行或臨櫃申請暫停扣款，停扣不需支付任何手續費，且不影響既有持有部位。',
+    refs: [ ref('基金申購作業辦法 §4.2', '定期定額投資之最低申購金額為新臺幣三千元整，並得以一千元為單位增加。投資人得隨時申請停止扣款或恢復扣款。'), ref('客戶服務常見問答 Q17', '停扣申請於扣款日前一營業日 15:00 前送出即於當期生效，且不收取任何費用。'), ref('數位通路操作手冊 §2.4', '網路銀行路徑：投資理財 → 定期定額 → 變更/暫停扣款，設定後即時生效。'), ref('', '') ],
+    note: '答覆與來源一致，金額與停扣規則正確。' },
+
+  { id: 'LP-0610-002', reTime: '4.88s', buLabel: 'source', done: false, reviewLabel: null,
+    question: '房屋貸款的寬限期最長可以申請幾年？期間內只需繳利息嗎？',
+    answer: '房屋貸款寬限期最長可申請 5 年，寬限期內僅需繳交利息、免繳本金，寬限期結束後再依剩餘年限攤還本息。',
+    refs: [ ref('房貸產品說明書', ''), ref('放款利率暨費用表 2026', '') ],
+    note: '' },
+
+  { id: 'LP-0610-003', reTime: '1.20s', buLabel: 'other', done: false, reviewLabel: null,
+    question: '利率?',
+    answer: '目前指標利率為 2.185%，實際適用利率依個別信用條件加碼。',
+    refs: [ ref('牌告利率表', '指標利率（一段式）2.185%，機動調整。') ],
+    note: '' },
+
+  { id: 'LP-0610-004', reTime: '3.07s', buLabel: 'nonsense', done: false, reviewLabel: null,
+    question: '信用卡遺失後應該如何辦理掛失？會有冒用損失的責任嗎？',
+    answer: '香蕉的顏色會影響利率的月亮週期，因此掛失時請攜帶三顆綠色蘋果並在星期四前往任一分行。冒用損失由天氣決定。',
+    refs: [ ref('信用卡約定條款 §11', '持卡人辦理掛失手續完成後所發生之冒用損失，由發卡機構負擔。掛失前 24 小時內之損失亦同。') ],
+    note: '' },
+
+  { id: 'LP-0610-005', reTime: '2.95s', buLabel: 'summary', done: false, reviewLabel: null,
+    question: '外幣定存提前解約會有什麼影響？利息如何計算？',
+    answer: '外幣定存提前解約完全沒有任何影響，銀行仍會給付原約定的全額利息，且不打折。',
+    refs: [ ref('外幣存款作業要點 §6', '定期存款未到期而提前解約者，利息按實際存款期間對應之牌告利率打八折計息；存滿一個月始得中途解約。'), ref('外匯業務問答', '提前解約需臨櫃辦理，並可能因匯率變動產生匯兌損益。') ],
+    note: '' },
+
+  { id: 'LP-0610-006', reTime: '2.10s', buLabel: 'correct', done: true, reviewLabel: 'correct', flagged: false,
+    question: '網路銀行單日轉帳限額是多少？如何提高額度？',
+    answer: '網路銀行非約定轉帳單日限額為新台幣 5 萬元、單筆 3 萬元；約定轉帳單日最高 200 萬元。提高額度可透過臨櫃或以晶片金融卡＋讀卡機於網銀線上調整。',
+    refs: [ ref('電子銀行服務約定 §8', '非約定轉入帳戶每日累計上限新臺幣五萬元，每筆三萬元；約定帳戶每日累計上限二百萬元。') ],
+    note: '額度數字與來源相符。' },
+
+  { id: 'LP-0610-007', reTime: '5.42s', buLabel: 'source', done: false, reviewLabel: null, flagged: true,
+    question: '申請信用貸款需要準備哪些文件？審核大約需要多久？',
+    answer: '一般信用貸款需檢附身分證、近三個月薪資轉帳存摺或扣繳憑單、在職證明。線上申請最快 1 個工作日可完成初步審核。',
+    refs: [ ref('個人信貸申請須知', ''), ref('徵信作業時效說明', '線上件於文件齊備後最快一個營業日完成核准通知，實際依徵信結果調整。'), ref('應備文件清單 §1', '身分證正反面、第二身分證明文件、近三個月薪資證明或最近一年度扣繳憑單。'), ref('', '') ],
+    note: '第一份 reference 檢索為空，需確認資料源設定。' },
+
+  { id: 'LP-0610-008', reTime: '2.66s', buLabel: 'correct', done: false, reviewLabel: null,
+    question: '數位帳戶與一般存款帳戶有什麼差異？利率會比較高嗎？',
+    answer: '數位帳戶為線上開立、無實體存摺，具備較高的活儲利率（部分額度內），且跨行轉帳與提款每月享一定次數免手續費優惠；一般帳戶則提供臨櫃與實體存摺服務。',
+    refs: [ ref('數位帳戶方案說明', '新臺幣活期儲蓄存款 10 萬元（含）以內年利率 1.2%，超過部分依牌告利率計息。'), ref('帳戶費用優惠表', '每月享跨行轉帳 10 次、跨行提款 5 次免手續費。') ],
+    note: '' },
+
+  { id: 'LP-0610-009', reTime: '3.18s', buLabel: 'correct', done: false, reviewLabel: null,
+    question: '基金配息是每個月都會發放嗎？配息會影響本金嗎？',
+    answer: '配息頻率依各基金而定，常見有月配、季配與年配；月配息型基金於每月約定日評價後發放。部分配息可能來自本金，投資人應留意配息組成與淨值變動。',
+    refs: [ ref('境外基金公開說明書摘要', '本基金配息來源可能為本金。基金之配息前未先扣除相關費用。'), ref('投資風險預告書 §3', '配息不代表報酬率，過往配息紀錄不代表未來績效。') ],
+    note: '' },
+
+  { id: 'LP-0610-010', reTime: '1.74s', buLabel: 'other', done: false, reviewLabel: null,
+    question: '請問你們的營業時間？',
+    answer: '一般分行營業時間為週一至週五 09:00–15:30，例假日不營業；部分分行設有假日理財專區，時間另行公告。',
+    refs: [ ref('分行據點資訊', '總行暨各分行營業時間：星期一至星期五 09:00 至 15:30。') ],
+    note: '' },
+];
+
+/* ---- design props (defaults from the design's data-props) ---- */
+const ACCENT = '#2f6feb';
+const SHOW_DIAGNOSTICS = true;
+
+/* =========================================================================
+ * State
+ * ========================================================================= */
+let state = {
+  records: SEED.map(r => ({ flagged: false, note: '', editedAnswer: null, reviewLabel: null, ...r })),
+  selectedId: SEED[0].id,
+  fileName: '法產測試跑批_測試區_20260610.xlsx（範例）',
+  isSample: true,
+  uploadError: '',
+  search: '',
+  statusFilter: 'all',
+  reviewedFilter: 'all',
+  emptyRefOnly: false,
+  sort: 'default',
+  editingId: null,
+  answerDraft: '',
+  expanded: {},
+};
+
+function setState(patch) {
+  const p = (typeof patch === 'function') ? patch(state) : patch;
+  state = Object.assign({}, state, p);
+  render();
+}
+function update(id, patch) {
+  setState(s => ({ records: s.records.map(r => r.id === id ? Object.assign({}, r, patch) : r) }));
+}
+function cur() { return state.records.find(r => r.id === state.selectedId); }
+
+/* =========================================================================
+ * Handlers (ported from the DCLogic class)
+ * ========================================================================= */
+const selectRecord    = (id) => setState({ selectedId: id, editingId: null });
+const onSearch        = (e)  => setState({ search: e.target.value });
+const onStatusFilter  = (e)  => setState({ statusFilter: e.target.value });
+const onSort          = (e)  => setState({ sort: e.target.value });
+const onEmptyRef       = (e)  => setState({ emptyRefOnly: e.target.checked });
+const setReviewedFilter = (v) => setState({ reviewedFilter: v });
+
+const setReviewLabel = (key) => { const r = cur(); if (r) update(r.id, { reviewLabel: r.reviewLabel === key ? null : key }); };
+const toggleFlag     = () => { const r = cur(); if (r) update(r.id, { flagged: !r.flagged }); };
+const toggleDone     = () => { const r = cur(); if (r) update(r.id, { done: !r.done }); };
+const onNoteInput    = (e) => { const r = cur(); if (r) update(r.id, { note: e.target.value }); };
+
+const startEdit    = () => { const r = cur(); if (r) setState({ editingId: r.id, answerDraft: r.editedAnswer != null ? r.editedAnswer : r.answer }); };
+const onAnswerInput = (e) => setState({ answerDraft: e.target.value });
+const saveAnswer   = () => { const r = cur(); if (r) { update(r.id, { editedAnswer: state.answerDraft }); setState({ editingId: null }); } };
+const cancelEdit   = () => setState({ editingId: null });
+const toggleRefKey = (k) => setState(s => ({ expanded: Object.assign({}, s.expanded, { [k]: !(s.expanded[k] != null ? s.expanded[k] : true) }) }));
+
+function matchLabel(raw) {
+  const t = String(raw == null ? '' : raw).trim();
+  if (!t) return 'other';
+  const m = t.match(/^\s*([1-5])/);
+  if (m) return ['correct', 'source', 'summary', 'nonsense', 'other'][(+m[1]) - 1];
+  if (/完全正確|正確/.test(t)) return 'correct';
+  if (/資料源|檢索|來源錯/.test(t)) return 'source';
+  if (/摘要/.test(t)) return 'summary';
+  if (/胡言|亂語|幻覺|不相關/.test(t)) return 'nonsense';
+  return 'other';
+}
+
+function pick(row, keys) {
+  const norm = (k) => String(k).toLowerCase().replace(/[\s_（）()]/g, '');
+  const wanted = keys.map(norm);
+  for (const key of Object.keys(row)) {
+    const nk = norm(key);
+    if (wanted.some(w => nk === w || nk.startsWith(w))) return row[key];
+  }
+  return '';
+}
+
+function onUpload(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  if (!window.XLSX) { setState({ uploadError: '檔案解析元件尚未載入，請稍候再試' }); return; }
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const wb = window.XLSX.read(new Uint8Array(ev.target.result), { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = window.XLSX.utils.sheet_to_json(ws, { defval: '' });
+      if (!rows.length) { setState({ uploadError: '檔案沒有可解析的資料列' }); return; }
+      const records = rows.map((row, i) => {
+        const refs = [0, 1, 2, 3].map(n => {
+          const c = String(pick(row, ['reference ' + n, 'reference' + n, 'ref ' + n, 'ref' + n]) || '').trim();
+          return { title: 'reference ' + n, content: c };
+        });
+        return {
+          id: String(pick(row, ['id', '編號']) || ('ROW-' + (i + 1))),
+          buLabel: matchLabel(pick(row, ['BU自評標記', 'BU自評標記(資料修正區)', '自評標記', '滿意度'])),
+          question: String(pick(row, ['question', '問題', '使用者輸入']) || ''),
+          answer: String(pick(row, ['Agent Answer', 'agentanswer', 'answer', '回答', '解答']) || ''),
+          reTime: String(pick(row, ['Re time', 'retime', '回應耗時', '相關度']) || ''),
+          note: String(pick(row, ['資料修正說明', '修正說明', '備註']) || ''),
+          refs,
+          flagged: false, editedAnswer: null, reviewLabel: null, done: false,
+        };
+      });
+      setState({
+        records, selectedId: records[0].id, fileName: file.name, isSample: false, uploadError: '',
+        search: '', statusFilter: 'all', reviewedFilter: 'all', emptyRefOnly: false, sort: 'default',
+        editingId: null, expanded: {},
+      });
+    } catch (err) {
+      setState({ uploadError: '解析失敗：' + (err && err.message ? err.message : '檔案格式不支援') });
+    }
+  };
+  reader.onerror = () => setState({ uploadError: '讀取檔案時發生錯誤' });
+  reader.readAsArrayBuffer(file);
+  e.target.value = '';
+}
+
+/* =========================================================================
+ * Derived helpers (ported)
+ * ========================================================================= */
+const effLabel     = (r) => r.reviewLabel || r.buLabel;
+const isEmpty      = (v) => !v || String(v).trim() === '';
+const allRefsEmpty = (r) => r.refs.length > 0 && r.refs.every(x => isEmpty(x.content));
+const someRefEmpty = (r) => r.refs.filter(x => isEmpty(x.content)).length;
+
+function buildFiltered() {
+  const s = state;
+  let list = s.records.slice();
+  if (s.search) {
+    const k = s.search.toLowerCase();
+    list = list.filter(r => (r.question + r.answer + r.refs.map(x => x.title + x.content).join(' ') + r.id).toLowerCase().includes(k));
+  }
+  if (s.statusFilter === 'flagged') list = list.filter(r => r.flagged);
+  else if (s.statusFilter !== 'all') list = list.filter(r => effLabel(r) === s.statusFilter);
+  if (s.reviewedFilter === 'pending') list = list.filter(r => !r.done);
+  else if (s.reviewedFilter === 'done') list = list.filter(r => r.done);
+  if (s.emptyRefOnly) list = list.filter(r => allRefsEmpty(r));
+  if (s.sort === 'pending') list.sort((a, b) => (a.done === b.done) ? 0 : a.done ? 1 : -1);
+  else if (s.sort === 'severity') list.sort((a, b) => (SEVERITY[effLabel(a)] != null ? SEVERITY[effLabel(a)] : 9) - (SEVERITY[effLabel(b)] != null ? SEVERITY[effLabel(b)] : 9));
+  return list;
+}
+
+function diagnose(r) {
+  const out = [];
+  const q = String(r.question || ''), a = String(r.editedAnswer != null ? r.editedAnswer : (r.answer || ''));
+  if (q.length < 5) out.push({ text: '問題過短，語意可能不明確', color: '#b7791f' });
+  if (!q.includes('?') && !q.includes('？') && q.length < 10) out.push({ text: '問題缺乏疑問標記，可能非完整問句', color: '#b7791f' });
+  if (allRefsEmpty(r)) out.push({ text: '所有 reference 皆為空 — 檢索端可能完全失敗', color: '#dc2626' });
+  else { const n = someRefEmpty(r); if (n > 0) out.push({ text: '有 ' + n + ' 個 reference 為空，建議確認資料源', color: '#caa10a' }); }
+  if (a.length < 12) out.push({ text: 'AI 回答過短，可能生成異常', color: '#b7791f' });
+  if (out.length === 0) out.push({ text: '未偵測到明顯問題', color: '#16a34a' });
+  return out;
+}
+
+/* =========================================================================
+ * Tiny DOM helper
+ * ========================================================================= */
+function el(tag, attrs, children) {
+  const n = document.createElement(tag);
+  if (attrs) {
+    for (const k in attrs) {
+      const v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k === 'style') n.style.cssText = v;
+      else if (k === 'class') n.className = v;
+      else if (k === 'value') n.value = v;
+      else if (k === 'checked') n.checked = !!v;
+      else if (k.charCodeAt(0) === 111 && k.charCodeAt(1) === 110 && typeof v === 'function') n.addEventListener(k.slice(2).toLowerCase(), v); // on*
+      else n.setAttribute(k, v);
+    }
+  }
+  if (children != null) {
+    const arr = Array.isArray(children) ? children : [children];
+    for (const c of arr) {
+      if (c == null || c === false) continue;
+      n.appendChild((typeof c === 'object') ? c : document.createTextNode(String(c)));
+    }
+  }
+  return n;
+}
+const NBSP = ' ';
+
+/* =========================================================================
+ * View builders
+ * ========================================================================= */
+function buildHeader(view) {
+  const brand = el('div', { style: 'display:flex; align-items:center; gap:12px;' }, [
+    el('div', { style: 'width:40px; height:40px; border-radius:10px; background:' + ACCENT + '; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:15px; letter-spacing:0.5px;' }, 'QA'),
+    el('div', { style: 'line-height:1.25;' }, [
+      el('div', { style: 'font-weight:700; font-size:16px;' }, 'RAG QA 品質審核台'),
+      el('div', { style: "font-size:12px; color:#8791a0; font-family:'IBM Plex Mono',monospace;" }, view.fileName),
+    ]),
+    (function () {
+      const input = el('input', { type: 'file', accept: '.xlsx,.xls,.csv', style: 'display:none;' });
+      input.addEventListener('change', onUpload);
+      return el('label', { class: 'up-btn', style: 'display:flex; align-items:center; gap:7px; margin-left:8px; padding:8px 14px; border-radius:9px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid #d7dde5; background:#fff; color:#3a4453;' }, [
+        el('span', { style: 'font-size:14px;' }, '⤒'),
+        view.uploadLabel,
+        input,
+      ]);
+    })(),
+    view.isSample ? el('span', { style: 'font-size:11px; font-weight:600; color:#b7791f; background:#fbf3d9; padding:3px 9px; border-radius:6px;' }, '範例資料') : null,
+  ]);
+
+  const progress = el('div', { style: 'display:flex; align-items:center; gap:12px;' }, [
+    el('div', { style: 'width:44px; height:44px; border-radius:50%; background:' + view.ringStyle + '; display:flex; align-items:center; justify-content:center;' }, [
+      el('div', { style: 'width:34px; height:34px; border-radius:50%; background:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; color:#1b2432;' }, view.pct + '%'),
+    ]),
+    el('div', { style: 'line-height:1.3;' }, [
+      el('div', { style: 'font-size:12px; color:#8791a0;' }, '審核進度'),
+      el('div', { style: 'font-size:13px; font-weight:600;' }, view.doneLabel),
+    ]),
+  ]);
+
+  const stats = el('div', { style: 'display:flex; gap:8px;' }, view.labelStats.map(s =>
+    el('div', { style: 'display:flex; align-items:center; gap:7px; padding:7px 12px 7px 10px; border-radius:9px; background:#f5f7fa; border:1px solid #e8ecf1;' }, [
+      el('span', { style: 'width:9px; height:9px; border-radius:50%; background:' + s.color + ';' }),
+      el('span', { style: 'font-size:12px; color:#5a6472; white-space:nowrap;' }, s.name),
+      el('span', { style: 'font-size:13px; font-weight:700; color:#1b2432;' }, s.count),
+    ])
+  ));
+
+  const right = el('div', { style: 'margin-left:auto; display:flex; align-items:center; gap:22px;' }, [
+    progress,
+    el('div', { style: 'width:1px; height:34px; background:#e4e8ee;' }),
+    stats,
+  ]);
+
+  return el('header', { style: 'display:flex; align-items:center; gap:20px; padding:12px 22px; background:#ffffff; border-bottom:1px solid #dfe3ea; flex:none; z-index:2;' }, [brand, right]);
+}
+
+function buildSidebar(view) {
+  const search = el('input', {
+    class: 'search-input', value: view.search, placeholder: '搜尋 question / answer / reference',
+    'data-fk': 'search',
+    style: 'width:100%; padding:9px 12px 9px 32px; border:1px solid #d7dde5; border-radius:9px; font-size:13px; background:#fff; outline:none; color:#1b2432;',
+  });
+  search.addEventListener('input', onSearch);
+  const searchBox = el('div', { style: 'position:relative;' }, [
+    el('span', { style: 'position:absolute; left:12px; top:50%; transform:translateY(-50%); color:#9aa4b2; font-size:14px;' }, '⌕'),
+    search,
+  ]);
+
+  const tabs = el('div', { style: 'display:flex; background:#eceff4; border-radius:9px; padding:3px;' }, view.reviewedTabs.map(t => {
+    const b = el('button', { style: 'flex:1; border:none; cursor:pointer; padding:6px 4px; border-radius:7px; font-size:12.5px; font-weight:600; background:' + t.bg + '; color:' + t.color + '; box-shadow:' + t.shadow + ';' }, t.name);
+    b.addEventListener('click', t.onClick);
+    return b;
+  }));
+
+  const statusSelect = el('select', { value: view.statusFilter, style: 'flex:1; padding:7px 9px; border:1px solid #d7dde5; border-radius:8px; font-size:12.5px; background:#fff; color:#3a4453; cursor:pointer; outline:none;' }, [
+    el('option', { value: 'all' }, '所有標記'),
+    ...LABELS.map(l => el('option', { value: l.key }, l.name)),
+    el('option', { value: 'flagged' }, '🚩 已標記追蹤'),
+  ]);
+  statusSelect.value = view.statusFilter;
+  statusSelect.addEventListener('change', onStatusFilter);
+
+  const sortSelect = el('select', { value: view.sort, style: 'flex:1; padding:7px 9px; border:1px solid #d7dde5; border-radius:8px; font-size:12.5px; background:#fff; color:#3a4453; cursor:pointer; outline:none;' }, [
+    el('option', { value: 'default' }, '預設順序'),
+    el('option', { value: 'pending' }, '未審核優先'),
+    el('option', { value: 'severity' }, '依嚴重度'),
+  ]);
+  sortSelect.value = view.sort;
+  sortSelect.addEventListener('change', onSort);
+
+  const selects = el('div', { style: 'display:flex; gap:8px;' }, [statusSelect, sortSelect]);
+
+  const emptyChk = el('input', { type: 'checkbox', checked: view.emptyRefOnly, style: 'width:15px; height:15px; accent-color:#dc2626; cursor:pointer;' });
+  emptyChk.addEventListener('change', onEmptyRef);
+  const emptyToggle = el('label', { style: 'display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; color:#5a6472; user-select:none;' }, [
+    emptyChk, '僅顯示 reference 全空（檢索失敗）',
+  ]);
+
+  const controls = el('div', { style: 'padding:14px 16px; display:flex; flex-direction:column; gap:11px; border-bottom:1px solid #e6eaef;' }, [searchBox, tabs, selects, emptyToggle]);
+
+  const countBar = el('div', { style: 'padding:8px 14px 4px; display:flex; align-items:center; justify-content:space-between; flex:none;' }, [
+    el('span', { style: 'font-size:12px; color:#8791a0;' }, [ '共 ', el('b', { style: 'color:#3a4453;' }, view.count), ' 筆' ]),
+    el('span', { style: 'font-size:11px; color:#aab2bd;' }, '點選檢視詳情'),
+  ]);
+
+  const list = el('div', { style: 'flex:1; overflow-y:auto; padding:6px 10px 16px;' }, view.items.map(item => {
+    const badges = el('span', { style: 'margin-left:auto; display:flex; gap:5px; align-items:center;' }, [
+      item.flagged ? el('span', { style: 'font-size:10px; font-weight:700; color:#c2410c; background:#ffedd5; padding:2px 6px; border-radius:5px;' }, '追蹤') : null,
+      item.done ? el('span', { style: 'font-size:10px; font-weight:700; color:#15803d; background:#dcfce7; padding:2px 6px; border-radius:5px;' }, '✓ 已處理') : null,
+    ]);
+    const topRow = el('div', { style: 'display:flex; align-items:center; gap:7px; margin-bottom:5px;' }, [
+      el('span', { style: "font-size:11px; font-family:'IBM Plex Mono',monospace; color:#8791a0; white-space:nowrap;" }, item.id),
+      badges,
+    ]);
+    const q = el('div', { style: 'font-size:13.5px; font-weight:500; line-height:1.5; color:#26313f; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-wrap:pretty;' }, item.qPreview);
+    const meta = el('div', { style: 'display:flex; align-items:center; gap:8px; margin-top:8px;' }, [
+      el('span', { style: 'display:flex; align-items:center; gap:5px; font-size:11px; font-weight:600; color:' + item.dotColor + '; background:' + item.chipBg + '; padding:3px 8px; border-radius:6px;' }, item.labelName),
+      item.emptyRef ? el('span', { style: 'font-size:10.5px; color:#dc2626; font-weight:600;' }, '● 空 reference') : null,
+    ]);
+    const body = el('div', { style: 'flex:1; padding:10px 12px; min-width:0;' }, [topRow, q, meta]);
+    const row = el('div', { class: 'qa-row', style: 'display:flex; gap:0; margin-bottom:7px; border-radius:11px; cursor:pointer; overflow:hidden; background:' + item.rowBg + '; border:1px solid ' + item.rowBorder + ';' }, [
+      el('div', { style: 'width:4px; flex:none; background:' + item.dotColor + ';' }),
+      body,
+    ]);
+    row.addEventListener('click', item.onSelect);
+    return row;
+  }));
+
+  return el('aside', { style: 'width:390px; flex:none; display:flex; flex-direction:column; background:#f7f9fb; border-right:1px solid #dfe3ea;' }, [controls, countBar, list]);
+}
+
+function buildDetailHeader(view) {
+  const sel = view.sel;
+  const idRow = el('div', { style: 'display:flex; align-items:center; gap:12px; margin-bottom:8px; flex-wrap:wrap;' }, [
+    el('span', { style: "font-size:13px; font-family:'IBM Plex Mono',monospace; color:#5a6472; background:#eceff4; padding:4px 10px; border-radius:7px;" }, sel.id),
+    el('span', { style: 'font-size:12.5px; color:#8791a0;' }, [ '回應耗時' + NBSP + ' ', el('b', { style: "color:#5a6472; font-weight:600; font-family:'IBM Plex Mono',monospace;" }, sel.reTime) ]),
+    el('span', { style: 'font-size:12.5px; color:#8791a0;' }, '·' + NBSP + ' 第 ' + sel.position + ' 筆'),
+  ]);
+
+  const evalRow = el('div', { style: 'display:flex; align-items:center; gap:10px; flex-wrap:wrap;' }, [
+    el('span', { style: 'font-size:12px; color:#8791a0;' }, 'BU 自評'),
+    el('span', { style: 'display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:' + sel.buColor + '; background:' + sel.buBg + '; padding:5px 11px; border-radius:8px;' }, [
+      el('span', { style: 'width:8px; height:8px; border-radius:50%; background:' + sel.buColor + ';' }), sel.buName,
+    ]),
+    sel.reviewLabel ? el('span', { style: 'font-size:12px; color:#c9ced6;' }, '→') : null,
+    sel.reviewLabel ? el('span', { style: 'font-size:12px; color:#8791a0;' }, '審核判定') : null,
+    sel.reviewLabel ? el('span', { style: 'display:flex; align-items:center; gap:6px; font-size:13px; font-weight:700; color:' + sel.reviewColor + '; background:' + sel.reviewBg + '; padding:5px 11px; border-radius:8px;' }, [
+      el('span', { style: 'width:8px; height:8px; border-radius:50%; background:' + sel.reviewColor + ';' }), sel.reviewName,
+    ]) : null,
+  ]);
+
+  const flagBtn = el('button', { style: 'display:flex; align-items:center; gap:6px; padding:9px 14px; border-radius:9px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid ' + sel.flagBorder + '; background:' + sel.flagBg + '; color:' + sel.flagColor + ';' }, '🚩 ' + sel.flagText);
+  flagBtn.addEventListener('click', toggleFlag);
+  const doneBtn = el('button', { style: 'display:flex; align-items:center; gap:6px; padding:9px 16px; border-radius:9px; font-size:13px; font-weight:700; cursor:pointer; border:none; background:' + sel.doneBg + '; color:' + sel.doneColor + ';' }, sel.doneText);
+  doneBtn.addEventListener('click', toggleDone);
+
+  return el('div', { style: 'display:flex; align-items:flex-start; gap:16px; margin-bottom:22px;' }, [
+    el('div', { style: 'flex:1; min-width:0;' }, [idRow, evalRow]),
+    el('div', { style: 'display:flex; gap:9px; flex:none;' }, [flagBtn, doneBtn]),
+  ]);
+}
+
+function cardHead(badgeText, badgeStyle, title, extra) {
+  return el('div', { style: 'display:flex; align-items:center; gap:8px; margin-bottom:11px;' }, [
+    el('span', { style: badgeStyle }, badgeText),
+    el('span', { style: 'font-size:13px; font-weight:700; color:#3a4453; letter-spacing:0.3px;' }, title),
+    ...(extra || []),
+  ]);
+}
+
+function buildQuestionCard(view) {
+  return el('div', { style: 'background:#fff; border:1px solid #e4e8ee; border-radius:14px; padding:20px 22px; margin-bottom:16px;' }, [
+    cardHead('問', 'width:26px; height:26px; border-radius:7px; background:#eef3fe; color:#2f6feb; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:700;', '使用者問題 · Question'),
+    el('div', { style: 'font-size:16px; line-height:1.7; color:#1b2432; text-wrap:pretty;' }, view.sel.question),
+  ]);
+}
+
+function buildAnswerCard(view) {
+  const sel = view.sel;
+  const extra = [];
+  if (sel.edited) extra.push(el('span', { style: 'font-size:11px; font-weight:700; color:#2f6feb; background:#eef3fe; padding:2px 8px; border-radius:6px;' }, '已修正'));
+  const editBtnWrap = el('span', { style: 'margin-left:auto;' });
+  if (view.notEditing) {
+    const editBtn = el('button', { class: 'edit-btn', style: 'display:flex; align-items:center; gap:6px; padding:6px 12px; border-radius:8px; font-size:12.5px; font-weight:600; cursor:pointer; border:1px solid #d7dde5; background:#fff; color:#3a4453;' }, '✎ 編輯修正');
+    editBtn.addEventListener('click', startEdit);
+    editBtnWrap.appendChild(editBtn);
+  }
+  extra.push(editBtnWrap);
+
+  const head = cardHead('AI', 'width:26px; height:26px; border-radius:7px; background:#e9f7ef; color:#16a34a; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:700;', 'AI 回答 · Agent Answer', extra);
+
+  let body;
+  if (view.editing) {
+    const ta = el('textarea', {
+      value: view.answerDraft, class: 'answer-ta', 'data-fk': 'answer',
+      style: 'width:100%; min-height:150px; padding:13px 15px; border:1px solid #2f6feb; border-radius:10px; font-size:15px; line-height:1.7; color:#1b2432; outline:none; resize:vertical; box-shadow:0 0 0 3px rgba(47,111,235,0.12);',
+    });
+    ta.value = view.answerDraft;
+    ta.addEventListener('input', onAnswerInput);
+    const cancelBtn = el('button', { style: 'padding:8px 16px; border-radius:8px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid #d7dde5; background:#fff; color:#5a6472;' }, '取消');
+    cancelBtn.addEventListener('click', cancelEdit);
+    const saveBtn = el('button', { style: 'padding:8px 18px; border-radius:8px; font-size:13px; font-weight:700; cursor:pointer; border:none; background:' + ACCENT + '; color:#fff;' }, '儲存修正');
+    saveBtn.addEventListener('click', saveAnswer);
+    body = el('div', {}, [ta, el('div', { style: 'display:flex; gap:9px; margin-top:11px; justify-content:flex-end;' }, [cancelBtn, saveBtn])]);
+  } else {
+    body = el('div', { style: 'font-size:15px; line-height:1.75; color:#26313f; white-space:pre-wrap; text-wrap:pretty;' }, view.sel.answerDisplay);
+  }
+
+  return el('div', { style: 'background:#fff; border:1px solid #e4e8ee; border-radius:14px; padding:20px 22px; margin-bottom:16px;' }, [head, body]);
+}
+
+function buildRefsCard(view) {
+  const head = cardHead('源', 'width:26px; height:26px; border-radius:7px; background:#fbf3e0; color:#b7791f; display:flex; align-items:center; justify-content:center; font-size:14px; font-weight:700;', '參考資料來源 · References',
+    [el('span', { style: 'font-size:12px; color:#8791a0;' }, view.sel.refSummary)]);
+  head.style.marginBottom = '14px';
+
+  const rows = el('div', { style: 'display:flex; flex-direction:column; gap:10px;' }, view.refs.map(r => {
+    const header = el('div', { style: 'display:flex; align-items:center; gap:9px; padding:11px 14px; cursor:pointer;' }, [
+      el('span', { style: 'font-size:11px; color:#9aa4b2; transform:' + r.caret + '; transition:transform .15s;' }, '▶'),
+      el('span', { style: 'font-size:13.5px; font-weight:600; color:' + r.titleColor + ';' }, r.title),
+      r.empty ? el('span', { style: 'font-size:11px; font-weight:700; color:#dc2626; background:#fbe6e6; padding:2px 8px; border-radius:5px;' }, '空白') : null,
+      el('span', { style: "margin-left:auto; font-size:11px; color:#aab2bd; font-family:'IBM Plex Mono',monospace;" }, r.meta),
+    ]);
+    header.addEventListener('click', r.onToggle);
+    const children = [header];
+    if (r.open) {
+      const inner = r.empty
+        ? el('div', { style: 'font-size:13px; color:#c2410c; background:#fff7ed; border:1px dashed #fdba74; border-radius:8px; padding:12px 14px;' }, '⚠ 此來源欄位為空 — 檢索端未回傳內容')
+        : el('div', { style: 'font-size:13.5px; line-height:1.7; color:#3a4453; white-space:pre-wrap; background:#f7f9fb; border-radius:8px; padding:13px 15px; text-wrap:pretty;' }, r.content);
+      children.push(el('div', { style: 'padding:0 14px 14px;' }, [inner]));
+    }
+    return el('div', { style: 'border:1px solid ' + r.border + '; border-radius:11px; overflow:hidden; background:' + r.headBg + ';' }, children);
+  }));
+
+  return el('div', { style: 'background:#fff; border:1px solid #e4e8ee; border-radius:14px; padding:20px 22px; margin-bottom:16px;' }, [head, rows]);
+}
+
+function buildDiagCard(view) {
+  const rows = el('div', { style: 'display:flex; flex-direction:column; gap:7px;' }, view.diagnostics.map(d =>
+    el('div', { style: 'display:flex; align-items:flex-start; gap:9px; font-size:13.5px; line-height:1.55; color:' + d.color + ';' }, [
+      el('span', { style: 'width:7px; height:7px; border-radius:50%; background:' + d.color + '; margin-top:6px; flex:none;' }),
+      el('span', {}, d.text),
+    ])
+  ));
+  return el('div', { style: 'background:' + view.diagWrapBg + '; border:1px solid ' + view.diagWrapBorder + '; border-radius:14px; padding:16px 20px; margin-bottom:16px;' }, [
+    el('div', { style: 'display:flex; align-items:center; gap:8px; margin-bottom:10px;' }, [
+      el('span', { style: 'font-size:13px; font-weight:700; color:#3a4453; letter-spacing:0.3px;' }, '🩺 快速診斷'),
+    ]),
+    rows,
+  ]);
+}
+
+function buildVerdictCard(view) {
+  const sel = view.sel;
+  const options = el('div', { style: 'display:flex; flex-wrap:wrap; gap:9px; margin-bottom:20px;' }, view.labelOptions.map(o => {
+    const b = el('button', { style: 'display:flex; align-items:center; gap:7px; padding:9px 15px; border-radius:9px; font-size:13px; font-weight:600; cursor:pointer; border:1.5px solid ' + o.border + '; background:' + o.bg + '; color:' + o.color + ';' }, [
+      el('span', { style: 'width:9px; height:9px; border-radius:50%; background:' + o.dot + ';' }), o.name,
+    ]);
+    b.addEventListener('click', o.onClick);
+    return b;
+  }));
+
+  const summary = el('div', { style: 'display:flex; gap:12px; padding:12px 14px; border-radius:10px; background:#f7f9fb; border:1px solid #eaeef3; margin-bottom:18px;' }, [
+    el('span', { style: 'width:3px; border-radius:2px; background:' + sel.effColor + '; flex:none;' }),
+    el('div', { style: 'line-height:1.5;' }, [
+      el('div', { style: 'font-size:12.5px; color:#5a6472;' }, [ el('b', { style: 'color:' + sel.effColor + '; font-weight:700;' }, sel.effFull), NBSP + '→' + NBSP + '系統診斷：' + sel.diagType ]),
+      el('div', { style: 'font-size:12.5px; color:#8791a0; margin-top:3px;' }, '建議優化：' + sel.diagAction),
+    ]),
+  ]);
+
+  const note = el('textarea', {
+    value: sel.note, class: 'note-ta', 'data-fk': 'note',
+    placeholder: '紀錄問題原因、修正方式或後續追蹤事項…',
+    style: 'width:100%; min-height:88px; padding:12px 14px; border:1px solid #d7dde5; border-radius:10px; font-size:14px; line-height:1.65; color:#1b2432; outline:none; resize:vertical;',
+  });
+  note.value = sel.note;
+  note.addEventListener('input', onNoteInput);
+
+  return el('div', { style: 'background:#fff; border:1px solid #e4e8ee; border-radius:14px; padding:20px 22px;' }, [
+    el('div', { style: 'font-size:13px; font-weight:700; color:#3a4453; letter-spacing:0.3px; margin-bottom:13px;' }, '審核判定與備註'),
+    el('div', { style: 'font-size:12px; color:#8791a0; margin-bottom:9px;' }, '一鍵設定標記'),
+    options,
+    summary,
+    el('div', { style: 'font-size:12px; color:#8791a0; margin-bottom:8px;' }, '資料修正說明 / 審核備註'),
+    note,
+  ]);
+}
+
+function buildMain(view) {
+  let content;
+  if (view.hasSelection) {
+    const children = [
+      buildDetailHeader(view),
+      buildQuestionCard(view),
+      buildAnswerCard(view),
+      buildRefsCard(view),
+    ];
+    if (view.showDiag) children.push(buildDiagCard(view));
+    children.push(buildVerdictCard(view));
+    content = el('div', { style: 'max-width:920px; margin:0 auto; padding:26px 34px 60px;' }, children);
+  } else {
+    content = el('div', { style: 'height:100%; display:flex; align-items:center; justify-content:center; color:#9aa4b2; font-size:14px;' }, '沒有符合條件的紀錄');
+  }
+  return el('main', { style: 'flex:1; overflow-y:auto; min-width:0;' }, [content]);
+}
+
+/* =========================================================================
+ * View computation (mirrors renderVals)
+ * ========================================================================= */
+function computeView() {
+  const s = state;
+  const filtered = buildFiltered();
+  const total = s.records.length;
+  const doneCount = s.records.filter(r => r.done).length;
+  const pct = total ? Math.round(doneCount / total * 100) : 0;
+
+  const labelStats = LABELS.map(l => ({ name: l.name, color: l.color, count: s.records.filter(r => effLabel(r) === l.key).length }));
+
+  const items = filtered.map(r => {
+    const L = LABEL_MAP[effLabel(r)];
+    const isSel = r.id === s.selectedId;
+    return {
+      id: r.id,
+      qPreview: r.question,
+      dotColor: L.color,
+      chipBg: L.bg,
+      labelName: r.reviewLabel ? L.name + '（審核）' : L.name,
+      flagged: r.flagged, done: r.done,
+      emptyRef: allRefsEmpty(r),
+      rowBg: isSel ? '#eaf1fe' : '#ffffff',
+      rowBorder: isSel ? ACCENT : '#e6eaef',
+      onSelect: () => selectRecord(r.id),
+    };
+  });
+
+  const reviewedTabs = [
+    { key: 'all', name: '全部' }, { key: 'pending', name: '待處理' }, { key: 'done', name: '已處理' },
+  ].map(t => {
+    const on = s.reviewedFilter === t.key;
+    return { name: t.name, onClick: () => setReviewedFilter(t.key),
+      bg: on ? '#fff' : 'transparent', color: on ? ACCENT : '#6b7684',
+      shadow: on ? '0 1px 3px rgba(20,30,50,0.12)' : 'none' };
+  });
+
+  const r = cur();
+  const hasSelection = !!(r && filtered.some(f => f.id === r.id));
+  const view = {
+    fileName: s.fileName, showDiag: SHOW_DIAGNOSTICS,
+    uploadLabel: s.isSample ? '上傳 Excel' : '更換檔案', isSample: s.isSample, uploadError: s.uploadError,
+    pct, doneLabel: doneCount + ' / ' + total + ' 筆',
+    ringStyle: 'conic-gradient(' + ACCENT + ' ' + pct + '%, #e6eaef ' + pct + '%)',
+    labelStats, reviewedTabs, items,
+    count: filtered.length, search: s.search, statusFilter: s.statusFilter, sort: s.sort, emptyRefOnly: s.emptyRefOnly,
+    hasSelection,
+  };
+
+  if (hasSelection) {
+    const L = LABEL_MAP[r.buLabel];
+    const RL = r.reviewLabel ? LABEL_MAP[r.reviewLabel] : null;
+    const EFF = LABEL_MAP[effLabel(r)];
+    const pos = filtered.findIndex(f => f.id === r.id) + 1;
+    const emptyN = someRefEmpty(r);
+    view.sel = {
+      id: r.id, reTime: r.reTime, position: pos,
+      buName: L.name, buColor: L.color, buBg: L.bg,
+      reviewLabel: !!RL, reviewName: RL ? RL.name : '', reviewColor: RL ? RL.color : '#000', reviewBg: RL ? RL.bg : '#fff',
+      question: r.question,
+      answerDisplay: r.editedAnswer != null ? r.editedAnswer : r.answer,
+      edited: r.editedAnswer != null,
+      note: r.note,
+      refSummary: r.refs.length === 0 ? '無來源' : (emptyN ? (r.refs.length + ' 筆，' + emptyN + ' 筆空白') : (r.refs.length + ' 筆來源')),
+      flagText: r.flagged ? '取消追蹤' : '標記追蹤',
+      flagBg: r.flagged ? '#ffedd5' : '#fff', flagColor: r.flagged ? '#c2410c' : '#5a6472', flagBorder: r.flagged ? '#fdba74' : '#d7dde5',
+      doneText: r.done ? '✓ 已完成審核' : '標記為已處理',
+      doneBg: r.done ? '#dcfce7' : ACCENT, doneColor: r.done ? '#15803d' : '#fff',
+      effFull: EFF.full, effColor: EFF.color, diagType: EFF.diag, diagAction: EFF.action,
+    };
+    view.refs = r.refs.map((x, i) => {
+      const key = r.id + '-' + i;
+      const open = s.expanded[key] != null ? s.expanded[key] : true;
+      const empty = isEmpty(x.content);
+      return { title: x.title, content: x.content, empty, hasContent: !empty,
+        open, caret: open ? 'rotate(90deg)' : 'rotate(0deg)',
+        meta: '#' + (i + 1),
+        border: empty ? '#f3c6c6' : '#e6eaef',
+        headBg: empty ? '#fdf4f4' : '#fbfcfd',
+        titleColor: empty ? '#b91c1c' : '#26313f',
+        onToggle: () => toggleRefKey(key) };
+    });
+    view.diagnostics = diagnose(r);
+    const hasRed = view.diagnostics.some(d => d.color === '#dc2626');
+    const hasWarn = view.diagnostics.some(d => d.color === '#b7791f' || d.color === '#caa10a');
+    view.diagWrapBg = hasRed ? '#fdf4f4' : hasWarn ? '#fdfaf0' : '#f2faf4';
+    view.diagWrapBorder = hasRed ? '#f3c6c6' : hasWarn ? '#f0e2b8' : '#cde8d6';
+    view.editing = s.editingId === r.id;
+    view.notEditing = s.editingId !== r.id;
+    view.answerDraft = s.answerDraft;
+    view.labelOptions = LABELS.map(l => {
+      const on = r.reviewLabel === l.key;
+      return { name: l.name, dot: l.color, onClick: () => setReviewLabel(l.key),
+        border: on ? l.color : '#e2e6ec', bg: on ? l.bg : '#fff', color: on ? l.color : '#5a6472' };
+    });
+  }
+  return view;
+}
+
+/* =========================================================================
+ * Render (with focus/caret preservation for controlled inputs)
+ * ========================================================================= */
+const $root = document.getElementById('app');
+
+function render() {
+  const view = computeView();
+
+  // capture focus + caret before rebuilding
+  const active = document.activeElement;
+  let fk = null, selStart = null, selEnd = null;
+  if (active && active.dataset && active.dataset.fk) {
+    fk = active.dataset.fk;
+    try { selStart = active.selectionStart; selEnd = active.selectionEnd; } catch (e) {}
+  }
+
+  const shell = el('div', { style: 'display:flex; flex-direction:column; height:100vh; background:#eef1f5; color:#1b2432; overflow:hidden;' }, [
+    buildHeader(view),
+    view.uploadError ? el('div', { style: 'flex:none; padding:9px 22px; background:#fdf4f4; border-bottom:1px solid #f3c6c6; color:#b91c1c; font-size:13px; font-weight:600;' }, '⚠ ' + view.uploadError) : null,
+    el('div', { style: 'display:flex; flex:1; min-height:0;' }, [buildSidebar(view), buildMain(view)]),
+  ]);
+
+  $root.textContent = '';
+  $root.appendChild(shell);
+
+  // restore focus + caret
+  if (fk) {
+    const restore = $root.querySelector('[data-fk="' + fk + '"]');
+    if (restore) {
+      restore.focus();
+      if (selStart != null) { try { restore.setSelectionRange(selStart, selEnd); } catch (e) {} }
+    }
+  }
+}
+
+render();
+</script>
+</body>
+</html>
