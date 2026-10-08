@@ -1,14 +1,23 @@
-# RAG QA 品質審核台 · RAG QA Review Console
+# RAG QA Review Console
 
-A Python web app for reviewing the quality of a RAG (Retrieval-Augmented
-Generation) agent's answers. Reviewers load a batch of question / answer /
-reference records, triage each one against a fixed label taxonomy, edit the
-answer, flag items for follow-up, and record correction notes. Review progress
-is saved on the server and the results export back to Excel.
+A local web application for human review of RAG answers. It turns an Excel or CSV batch of questions, answers, and references into a review queue where a reviewer can distinguish retrieval problems from answer problems, record corrections, and export the results.
 
-Built with **FastAPI + Jinja2**, served by **uvicorn**. The browser only swaps
-in server-rendered HTML fragments via a tiny (~120-line) self-contained script —
-no npm, no build step, no third-party front-end runtime.
+## What is implemented
+
+- Batch search, label and review-status filters, severity sorting, and missing-reference indicators
+- A fixed review taxonomy, answer editing, follow-up flags, completion tracking, and correction notes
+- SQLite persistence for annotations, keyed by the batch signature
+- Excel export using a defined set of supported input fields and review columns; arbitrary original columns are not preserved
+
+The application uses FastAPI and Jinja2 for server-rendered pages and HTML fragments. A small browser script handles fragment swaps and keyboard shortcuts, so there is no frontend package installation or build step. A built-in sample batch supports local exploration.
+
+## Status and validation
+
+This is a single-user, single-active-batch local tool. The active batch and UI state live in memory; saved annotations survive restarts. There is no server-side multi-user synchronization. Diagnostic hints support human triage and do not automatically validate answer correctness.
+
+[CI](.github/workflows/ci.yml) currently checks Python byte-compilation, application import, and a basic Excel export/import smoke test. It does not provide browser end-to-end coverage.
+
+Follow the [quick start](#quick-start), review the [input format](#loading-your-own-data), or inspect the [project layout](#project-layout) and [architecture notes](#architecture-notes).
 
 ## Quick start
 
@@ -38,9 +47,10 @@ The app opens with a built-in sample batch, so it's usable immediately.
   is auto-saved to a local SQLite file (`data.db`), keyed by a signature of the
   batch, so it survives restarts and re-uploads. "重設本批次" clears a batch's
   saved state.
-- **Export** — 匯出結果 downloads an `.xlsx` of the batch with every original
-  column plus the review outcome (BU label, verdict, final label, flag, done,
-  note, corrected answer).
+- **Export** — 匯出結果 downloads an `.xlsx` with a fixed set of supported
+  record fields, up to four references, and review outcomes (BU label, verdict,
+  final label, flag, done, note, corrected answer). Arbitrary original columns
+  and their original ordering are not preserved.
 - **Keyboard shortcuts** for fast reviewing (press `?` for the list).
 
 ### Label taxonomy
